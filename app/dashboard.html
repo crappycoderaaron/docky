@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Aaron's PC</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/socket.io/4.7.5/socket.io.min.js"></script>
+<style>
+  :root {
+    --bg: #0e0e12;
+    --panel: #1a1a20;
+    --accent: #7c5cff;
+    --text: #f0f0f5;
+    --dim: #8a8a93;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; background: var(--bg); color: var(--text);
+    font-family: -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; user-select: none;
+    -webkit-user-select: none; touch-action: manipulation;
+  }
+  header {
+    padding: 16px 20px; font-weight: 700; font-size: 20px;
+    letter-spacing: 0.5px; border-bottom: 1px solid #26262e;
+  }
+  .view { flex: 1; display: none; flex-direction: column; padding: 16px; gap: 16px; }
+  .view.active { display: flex; }
+
+  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; flex: 1; }
+  .tile {
+    background: var(--panel); border-radius: 16px; border: 1px solid #26262e;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px; font-weight: 600; cursor: pointer;
+  }
+  .tile:active { background: var(--accent); }
+
+  .music-bar {
+    background: var(--panel); border-radius: 16px; padding: 14px 18px;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .song { font-size: 15px; color: var(--dim); }
+  .transport { display: flex; gap: 18px; font-size: 24px; }
+  .transport span { cursor: pointer; }
+
+  .vol-row { display: flex; align-items: center; gap: 12px; background: var(--panel);
+    border-radius: 16px; padding: 10px 18px; }
+  .vol-track { flex: 1; height: 6px; background: #333; border-radius: 3px; position: relative; }
+  .vol-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); border-radius: 3px; }
+
+  .stats-row { display: flex; justify-content: space-around; font-size: 14px; color: var(--dim); padding: 6px 0; }
+
+  .big-btn {
+    background: var(--panel); border-radius: 16px; padding: 20px;
+    text-align: center; font-size: 22px; font-weight: 700; cursor: pointer;
+  }
+  .big-btn:active { background: var(--accent); }
+
+  .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+
+  #gameTitle { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
+</style>
+</head>
+<body>
+
+<header id="modeHeader">🎮 AARON'S PC</header>
+
+<!-- NORMAL MODE -->
+<div class="view active" id="view-normal">
+  <div class="grid">
+    <div class="tile" onclick="launch('steam')">STEAM</div>
+    <div class="tile" onclick="launch('valorant')">VALORANT</div>
+    <div class="tile" onclick="launch('apex')">APEX</div>
+    <div class="tile" onclick="launch('discord')">DISCORD</div>
+    <div class="tile" onclick="launch('browser')">BROWSER</div>
+    <div class="tile" onclick="showView('settings')">SETTINGS</div>
+  </div>
+  <div class="music-bar" onclick="showView('music')">
+    <div class="song">🎵 <span id="nowPlaying">Not playing</span></div>
+    <div class="transport" onclick="event.stopPropagation()">
+      <span onclick="cmd('previous')">⏮</span>
+      <span onclick="cmd('play_pause')">▶</span>
+      <span onclick="cmd('next')">⏭</span>
+    </div>
+  </div>
+  <div class="vol-row">
+    <span onclick="cmd('vol_down')" style="cursor:pointer">🔉</span>
+    <div class="vol-track"><div class="vol-fill" id="volFill" style="width:72%"></div></div>
+    <span onclick="cmd('vol_up')" style="cursor:pointer">🔊</span>
+  </div>
+  <div class="stats-row">
+    <span>CPU <span id="cpuTemp">--</span>°</span>
+    <span>GPU <span id="gpuTemp">--</span>°</span>
+  </div>
+</div>
+
+<!-- MUSIC MODE -->
+<div class="view" id="view-music">
+  <div class="big-btn" onclick="cmd('mini_player')">🔎 Search / Mini Player</div>
+  <div class="row3">
+    <div class="tile" onclick="cmd('now_playing')">Recently Played</div>
+    <div class="tile" onclick="cmd('now_playing')">Made For You</div>
+    <div class="tile" onclick="cmd('now_playing')">Radio</div>
+  </div>
+  <div class="music-bar">
+    <div class="transport" style="margin:auto; font-size:32px;">
+      <span onclick="cmd('previous')">⏮</span>
+      <span onclick="cmd('play_pause')">▶</span>
+      <span onclick="cmd('next')">⏭</span>
+    </div>
+  </div>
+  <div class="vol-row">
+    <span onclick="cmd('vol_down')" style="cursor:pointer">🔉</span>
+    <div class="vol-track"><div class="vol-fill" style="width:72%"></div></div>
+    <span onclick="cmd('vol_up')" style="cursor:pointer">🔊</span>
+  </div>
+  <div class="big-btn" style="font-size:16px; padding:12px;" onclick="showView('normal')">← GAMING</div>
+</div>
+
+<!-- GAME MODE (auto-shown when a known game process is detected) -->
+<div class="view" id="view-game">
+  <div id="gameTitle">🔫 VALORANT</div>
+  <div class="row3">
+    <div class="tile">🎙 MIC</div>
+    <div class="tile">🔇 MUTE</div>
+    <div class="tile">🎧 DEAFEN</div>
+  </div>
+  <div class="music-bar">
+    <div class="song">🎵 Music</div>
+    <div class="transport">
+      <span onclick="cmd('previous')">⏮</span>
+      <span onclick="cmd('play_pause')">▶</span>
+      <span onclick="cmd('next')">⏭</span>
+    </div>
+  </div>
+  <div class="row3">
+    <div class="tile">📸 SCREENSHOT</div>
+    <div class="tile">🎥 RECORD</div>
+    <div class="tile" onclick="showView('normal')">🏠 HOME</div>
+  </div>
+  <div class="stats-row">
+    <span>GPU <span id="gpuTemp2">--</span>°C</span>
+    <span>CPU <span id="cpuTemp2">--</span>°C</span>
+  </div>
+</div>
+
+<script>
+  const socket = io();
+
+  function showView(name) {
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    document.getElementById('view-' + name).classList.add('active');
+  }
+
+  function cmd(action) {
+    socket.emit('music_command', { action });
+  }
+
+  function launch(app) {
+    // Hook this up to your own launcher (e.g. a small local script,
+    // shortcut protocol, or shell command) — left as a stub here.
+    console.log('launch requested:', app);
+  }
+
+  socket.on('mode', (data) => {
+    if (data.mode === 'normal') {
+      showView('normal');
+      document.getElementById('modeHeader').textContent = "🎮 AARON'S PC";
+    } else {
+      document.getElementById('gameTitle').textContent = '🔫 ' + data.mode;
+      document.getElementById('modeHeader').textContent = '🔫 ' + data.mode;
+      showView('game');
+    }
+  });
+
+  socket.on('stats', (data) => {
+    if (data.cpu) {
+      document.getElementById('cpuTemp').textContent = Math.round(data.cpu);
+      document.getElementById('cpuTemp2').textContent = Math.round(data.cpu);
+    }
+    if (data.gpu) {
+      document.getElementById('gpuTemp').textContent = Math.round(data.gpu);
+      document.getElementById('gpuTemp2').textContent = Math.round(data.gpu);
+    }
+  });
+</script>
+
+</body>
+</html>

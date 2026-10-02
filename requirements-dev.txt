@@ -1,0 +1,8 @@
+# Subset of requirements.txt for the Fedora/Docker dev loop only.
+# pywebview and pythonnet are Windows-only and gated behind
+# `if not DEV_MODE` in server.py, so they're deliberately left out here —
+# installing them in a Linux container would fail or add dead weight.
+flask==3.0.3
+flask-socketio==5.3.6
+psutil==6.0.0
+python-dotenv==1.0.1

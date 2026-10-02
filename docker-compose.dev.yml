@@ -1,0 +1,11 @@
+services:
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    ports:
+      - "5000:5000"
+    environment:
+      - DEV_MODE=true
+    volumes:
+      - .:/app   # live-reload your edits without rebuilding

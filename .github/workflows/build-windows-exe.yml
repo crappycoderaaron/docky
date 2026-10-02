@@ -1,0 +1,29 @@
+name: Build Windows EXE
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest   # free for public repos; free minutes/month for private
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: >
+          pyinstaller --onefile --windowed --uac-admin --name dashboard
+          --add-data "app/dashboard.html;."
+          app/server.py
+      - name: Build Windows installer (Inno Setup, preinstalled on this runner)
+        run: '"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DashboardSetup
+          path: Output\DashboardSetup.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-windows-exe
+          path: dist/dashboard.exe
