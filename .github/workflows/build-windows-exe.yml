@@ -16,6 +16,8 @@ jobs:
       - run: >
           pyinstaller --onefile --windowed --uac-admin --name dashboard
           --add-data "app/dashboard.html;."
+          --hidden-import engineio.async_drivers.threading
+          --hidden-import socketio.async_drivers.threading
           app/server.py
       - name: Build Windows installer (Inno Setup, preinstalled on this runner)
         run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
@@ -27,3 +29,4 @@ jobs:
         with:
           name: dashboard-windows-exe
           path: dist/dashboard.exe
+          
