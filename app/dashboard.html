@@ -156,9 +156,9 @@
   }
 
   function launch(app) {
-    // Hook this up to your own launcher (e.g. a small local script,
-    // shortcut protocol, or shell command) — left as a stub here.
-    console.log('launch requested:', app);
+    // Server looks up the real path/command in APP_LAUNCHERS (server.py)
+    // and starts it — the browser side never touches the filesystem.
+    socket.emit('launch_app', { app });
   }
 
   socket.on('mode', (data) => {

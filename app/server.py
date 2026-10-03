@@ -46,6 +46,18 @@ GAME_PROCESSES = {
     "r5apex.exe": "APEX LEGENDS",
 }
 
+# Map tile id (matches dashboard.html's launch('steam') calls) -> what to
+# run. Use the real .exe path, or a URL/protocol string for things like
+# Steam games (steam://rungameid/...) or the browser.
+# EDIT THESE to match your actual install paths.
+APP_LAUNCHERS = {
+    "steam": r"C:\Program Files (x86)\Steam\steamapps\common\MarvelRivals\MarvelRivals_Launcher.exe",
+    "valorant": r"C:\Riot Games\VALORANT\live\VALORANT.exe",
+    "apex": r"steam://rungameid/1172470",  # Steam game ID, adjust if needed
+    "discord": r"C:\Users\Aaron\AppData\Local\Discord\Update.exe --processStart Discord.exe",
+    "browser": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+}
+
 current_mode = "normal"
 
 # ---- Apple Music control ---------------------------------------------------
@@ -101,6 +113,25 @@ def handle_music_command(data):
         _key(VK[action])
     elif action in FOCUS_ONLY:
         _combo(*FOCUS_ONLY[action])
+
+@socketio.on("launch_app")
+def handle_launch_app(data):
+    import subprocess
+    app_id = data.get("app")
+    target = APP_LAUNCHERS.get(app_id)
+    if not target:
+        log.warning("launch requested for unknown app: %s", app_id)
+        return
+    if DEV_MODE:
+        log.info("DEV_MODE: would launch %s -> %s", app_id, target)
+        return
+    try:
+        if target.startswith(("http://", "https://", "steam://")):
+            os.startfile(target)  # Windows-only: opens URLs/protocols via default handler
+        else:
+            subprocess.Popen(target, shell=True)
+    except Exception as e:  # noqa: BLE001 -- user-editable paths, any failure mode possible
+        log.warning("failed to launch %s: %s", app_id, e)
 
 # ---- Background: game detection --------------------------------------------
 
