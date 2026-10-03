@@ -26,5 +26,8 @@ Source: "native\LibreHardwareMonitorLib.dll"; DestDir: "{app}\native"; Flags: ig
 Name: "{group}\Dashboard"; Filename: "{app}\dashboard.exe"
 Name: "{userstartup}\Dashboard"; Filename: "{app}\dashboard.exe"; Tasks: autostart
 
-[Run]
-Filename: "{app}\dashboard.exe"; Description: "Launch Dashboard now"; Flags: nowait postinstall skipifsilent
+; No [Run] section: auto-launching an elevation-required exe right after
+; a non-interactive install step was triggering Windows error 740.
+; Launching from the Start Menu shortcut instead goes through Explorer,
+; which handles the UAC elevation prompt correctly. Launch manually after
+; install via Start Menu > Aaron's Dashboard.
