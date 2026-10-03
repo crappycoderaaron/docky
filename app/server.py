@@ -12,11 +12,12 @@ Opens as its own window via pywebview — no browser, no localhost URL
 to type. See docs/WINDOWS_EXE.md for how this gets built and shipped.
 """
 
+import logging
 import os
 import sys
-import time
 import threading
-import logging
+import time
+
 import psutil
 from flask import Flask, send_from_directory
 from flask_socketio import SocketIO
@@ -151,7 +152,9 @@ def _init_hardware():
         _hw_computer.IsCpuEnabled = True
         _hw_computer.IsGpuEnabled = True
         _hw_computer.Open()
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 -- intentional: the hardware lib
+        # can throw all sorts of errors depending on the PC's sensors, and
+        # we want to fall back to "no temps" rather than crash either way.
         log.warning("hardware library not available: %s", e)
         _hw_computer = None
 
@@ -184,7 +187,7 @@ def watch_hardware():
             try:
                 cpu_temp, gpu_temp = _read_temps()
                 socketio.emit("stats", {"cpu": cpu_temp, "gpu": gpu_temp})
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 -- same reasoning as above
                 log.warning("hardware read failed: %s", e)
         time.sleep(2)
 
@@ -224,5 +227,5 @@ if __name__ == "__main__":
         import webview
         time.sleep(0.5)  # give Flask a moment to bind before loading it
         webview.create_window("Aaron's Dashboard", "http://127.0.0.1:5000",
-                              width=480, height=800, resizable=True)
+                               width=480, height=800, resizable=True)
         webview.start()
