@@ -18,7 +18,7 @@ jobs:
           --add-data "app/dashboard.html;."
           app/server.py
       - name: Build Windows installer (Inno Setup, preinstalled on this runner)
-        run: '"C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
       - uses: actions/upload-artifact@v4
         with:
           name: DashboardSetup
