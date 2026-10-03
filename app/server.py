@@ -202,7 +202,12 @@ def index():
 # ---- Entry point: runs the server, then opens a native app window ----------
 
 def _run_server():
-    socketio.run(app, host="127.0.0.1", port=5000)
+    # DEV_MODE (Docker): bind 0.0.0.0 so the container's port mapping can
+    # actually reach it from your Fedora browser.
+    # Production (Windows): bind 127.0.0.1 -- only the local pywebview
+    # window needs to reach it, no reason to expose it further.
+    host = "0.0.0.0" if DEV_MODE else "127.0.0.1"
+    socketio.run(app, host=host, port=5000, allow_unsafe_werkzeug=True)
 
 if __name__ == "__main__":
     _init_hardware()
@@ -219,5 +224,5 @@ if __name__ == "__main__":
         import webview
         time.sleep(0.5)  # give Flask a moment to bind before loading it
         webview.create_window("Aaron's Dashboard", "http://127.0.0.1:5000",
-                               width=480, height=800, resizable=True)
+                              width=480, height=800, resizable=True)
         webview.start()
