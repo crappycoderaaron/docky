@@ -6,10 +6,13 @@ DefaultGroupName=Aaron's Dashboard
 OutputBaseFilename=DashboardSetup
 Compression=lzma
 SolidCompression=yes
-PrivilegesRequired=lowest
-; the exe itself is built with --uac-admin, so Windows prompts for
-; elevation each time it *launches* (needed for hardware sensors) --
-; the installer stays a normal, non-admin, per-user install.
+PrivilegesRequired=admin
+; dashboard.exe is built with --uac-admin (needed for hardware sensors),
+; so it always demands elevation to launch. A non-admin installer can't
+; cleanly hand off to launch an elevated process right after install
+; (Windows error 740) -- so the installer itself requires admin too.
+; Net effect: one UAC prompt during install instead of a broken handoff,
+; and the app still separately prompts for UAC on every future launch.
 DisableProgramGroupPage=yes
 
 [Tasks]
