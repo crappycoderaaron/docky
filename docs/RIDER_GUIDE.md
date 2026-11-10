@@ -69,9 +69,10 @@ or a personal access token.
 Two GitHub Actions workflows fire automatically (both free):
 - `ci.yml` — lints and tests using `requirements-dev.txt` on a Linux
   runner, mirroring exactly what your container just ran.
-- `build-windows-exe.yml` — builds the real `DashboardSetup.exe` on a
-  Windows runner using the *full* `requirements.txt` (this is the only
-  place `pywebview`/`pythonnet` actually get installed — they can't
+- `build-windows-exe.yml` — builds the real `DockySetup.exe` on a
+  Windows runner (pushes to `master`, tags, or run by hand) using the *full* `requirements.txt` (this is the only
+  place the Windows-only packages (`pywebview`, `pythonnet`, `pycaw`,
+  `winrt-*`) actually get installed — they can't
   run in the Linux dev container at all, which is why they're split out).
 
 Track both under Rider's **GitHub** tool window tab, or the repo's
@@ -81,7 +82,7 @@ Actions tab in the browser.
 | | Where it runs | Deps file | Installed by |
 |---|---|---|---|
 | Dev loop | Docker container on Fedora | `requirements-dev.txt` | Rider, via Docker Compose interpreter |
-| Real app | Windows PC | `requirements.txt` | GitHub Actions Windows runner, baked into `DashboardSetup.exe` |
+| Real app | Windows PC | `requirements.txt` | GitHub Actions Windows runner, baked into `DockySetup.exe` |
 
 You never manually install either — Docker owns the first, CI owns
 the second.

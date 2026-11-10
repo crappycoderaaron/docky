@@ -1,15 +1,18 @@
 """
-Touchscreen Dashboard — Backend
+Docky -- touchscreen dashboard backend.
 
-One self-contained app. Three jobs:
-  1. Turn button taps into Apple Music media-key presses.
-  2. Watch running processes; switch into "game mode" when a known
-     game launches.
-  3. Read CPU/GPU temps directly (LibreHardwareMonitorLib linked in —
-     not a separate program the user installs or runs).
+One self-contained app:
+  1. Sound: real master volume/mute, mic mute and a per-app mixer (audio.py).
+  2. Music: now-playing info + transport for any player (media.py).
+  3. Apps: installed programs found automatically, shown as icon tiles,
+     chosen from a checklist (apps.py).
+  4. Launching without stealing focus from a game, with launched windows
+     moved to Docky's screen (winfocus.py).
+  5. Game mode when a known game runs, and CPU/GPU temps read directly
+     (LibreHardwareMonitorLib linked in -- nothing extra to install or run).
 
-Opens as its own window via pywebview — no browser, no localhost URL
-to type. See docs/WINDOWS_EXE.md for how this gets built and shipped.
+Opens as its own window via pywebview -- no browser, no localhost URL to
+type. See docs/WINDOWS_EXE.md for how this gets built and shipped.
 """
 
 import logging
@@ -18,127 +21,310 @@ import sys
 import threading
 import time
 
+import apps
+import autostart
+import config
 import psutil
-from flask import Flask, send_from_directory
+from audio import AudioController
+from flask import Flask, Response, abort, request, send_from_directory
 from flask_socketio import SocketIO
+from media import MediaController
+from winfocus import FocusGuard
 
 # DEV_MODE=true (set in docker-compose.dev.yml) skips OS-level calls and
-# fakes hardware stats, so this runs safely in the Fedora dev container.
-# On the real Windows build, leave it unset/false.
+# fakes hardware, audio, media and the app list, so this runs safely in the
+# Fedora dev container. On the real Windows build, leave it unset/false.
 DEV_MODE = os.environ.get("DEV_MODE", "false").lower() == "true"
+FROZEN = getattr(sys, "frozen", False)
+PORT = 5000
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
     # --windowed builds have no console (sys.stderr is None), so log to a
-    # file next to the exe instead of crashing on the default StreamHandler.
-    filename=(os.path.join(os.path.dirname(sys.executable), "dashboard.log")
-              if getattr(sys, "frozen", False) else None),
+    # file in the data folder instead of crashing on the default StreamHandler.
+    filename=os.path.join(config.data_dir(), "docky.log") if FROZEN else None,
 )
 log = logging.getLogger("dashboard")
 
-app = Flask(__name__, static_folder=".")
-socketio = SocketIO(app, cors_allowed_origins="*", async_mode="threading")
+
+def resource_path(*parts):
+    """Works both in dev and inside a PyInstaller bundle."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, *parts)
+
+
+app = Flask(__name__, static_folder=resource_path("static"), static_url_path="/static")
+# Same-origin only (the default). The old "*" let any web page open in a
+# browser on this PC connect to Docky and press its buttons.
+socketio = SocketIO(app, async_mode="threading")
 
 # Map process name -> label shown in game mode. Add your own games here.
 GAME_PROCESSES = {
     "VALORANT-Win64-Shipping.exe": "VALORANT",
+    "GRB.exe": "GHOST RECON BREAKPOINT",
+    "GRB_vulkan.exe": "GHOST RECON BREAKPOINT",
     "r5apex.exe": "APEX LEGENDS",
-}
-
-# Map tile id (matches dashboard.html's launch('steam') calls) -> what to
-# run. Use the real .exe path, or a URL/protocol string for things like
-# Steam games (steam://rungameid/...) or the browser.
-# EDIT THESE to match your actual install paths.
-APP_LAUNCHERS = {
-    "steam": r"C:\Program Files (x86)\Steam\steamapps\common\MarvelRivals\MarvelRivals_Launcher.exe",
-    "valorant": r"C:\Riot Games\VALORANT\live\VALORANT.exe",
-    "apex": r"steam://rungameid/1172470",  # Steam game ID, adjust if needed
-    "discord": r"C:\Users\Aaron\AppData\Local\Discord\Update.exe --processStart Discord.exe",
-    "browser": r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    "r5apex_dx12.exe": "APEX LEGENDS",
 }
 
 current_mode = "normal"
+cfg = config.load()
+cfg_lock = threading.RLock()
 
-# ---- Apple Music control ---------------------------------------------------
+# ---- Key presses ------------------------------------------------------------
 #
-# These use real OS media keys (ctypes -> user32.keybd_event), NOT app-level
-# shortcuts. Media keys are a separate virtual-key range that Windows routes
-# to the active media session (Apple Music) regardless of which window has
-# keyboard focus -- so pressing "next track" while a game is focused won't
-# leak into the game's controls the way Ctrl/Space combos would.
-#
-# Trade-off: there's no global media-key equivalent for "show now playing" or
-# "mini player" -- those stay as Apple-Music-only shortcuts (FOCUS_ONLY below)
-# and will only work if Apple Music actually has focus. Fine for occasional
-# use, just don't expect them to work mid-match.
-
-if not DEV_MODE:
-    import ctypes
-    user32 = ctypes.windll.user32
-    KEYEVENTF_KEYUP = 0x0002
-
-    def _key(vk):
-        user32.keybd_event(vk, 0, 0, 0)
-        user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
-
-    def _combo(*vks):
-        for vk in vks:
-            user32.keybd_event(vk, 0, 0, 0)
-        for vk in reversed(vks):
-            user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
+# Real OS media keys (ctypes -> user32.keybd_event). Windows routes these to
+# the active media session regardless of which window has keyboard focus, so
+# they never leak into a game's controls. Only used as the fallback when the
+# now-playing API (media.py) is unavailable; volume no longer uses keys at all.
 
 VK = {
     "play_pause": 0xB3,   # VK_MEDIA_PLAY_PAUSE
     "next": 0xB0,         # VK_MEDIA_NEXT_TRACK
     "previous": 0xB1,     # VK_MEDIA_PREV_TRACK
-    "vol_up": 0xAF,       # VK_VOLUME_UP
-    "vol_down": 0xAE,     # VK_VOLUME_DOWN
 }
 
-# App-focus-required fallbacks (Ctrl, Shift, L, M, Space virtual-key codes)
-VK_CTRL, VK_SHIFT, VK_SPACE, VK_L, VK_M = 0x11, 0x10, 0x20, 0x4C, 0x4D
-FOCUS_ONLY = {
-    "now_playing": (VK_CTRL, VK_L),
-    "mini_player": (VK_CTRL, VK_SHIFT, VK_M),
+# Xbox Game Bar global shortcuts (work while a game has focus).
+VK_LWIN, VK_ALT, VK_PRINTSCREEN, VK_R = 0x5B, 0x12, 0x2C, 0x52
+GAME_ACTIONS = {
+    "screenshot": (VK_LWIN, VK_ALT, VK_PRINTSCREEN),
+    "record": (VK_LWIN, VK_ALT, VK_R),
 }
+
+
+def _press(*vks):
+    if DEV_MODE:
+        log.info("DEV_MODE: would press keys %s", [hex(v) for v in vks])
+        return
+    import ctypes
+    user32 = ctypes.windll.user32
+    for vk in vks:
+        user32.keybd_event(vk, 0, 0, 0)
+    for vk in reversed(vks):
+        user32.keybd_event(vk, 0, 0x0002, 0)  # KEYEVENTF_KEYUP
+
+
+def _media_key(action):
+    if action in VK:
+        _press(VK[action])
+
+
+# ---- Controllers ------------------------------------------------------------
+
+def _emit(event, data):
+    socketio.emit(event, data)
+
+
+def _app_name(app_id):
+    for item in apps.catalog(DEV_MODE):
+        if item["id"].lower() == (app_id or "").lower():
+            return item["name"]
+    return None
+
+
+audio = AudioController(_emit, dev_mode=DEV_MODE)
+media = MediaController(_emit, _media_key, dev_mode=DEV_MODE, name_for=_app_name)
+guard = FocusGuard(lambda: dict(cfg), GAME_PROCESSES, dev_mode=DEV_MODE)
+_window = None  # the pywebview window, once created
+
+
+# ---- Tiles / settings -------------------------------------------------------
+
+def _tiles():
+    with cfg_lock:
+        return list(cfg["tiles"] or [])
+
+
+def _save_tiles(tiles):
+    with cfg_lock:
+        cfg["tiles"] = tiles
+        config.save(cfg)
+    _emit("tiles", {"tiles": tiles})
+
+
+def _ensure_first_run_tiles():
+    """First start: pre-pick common apps that are actually installed."""
+    catalog = apps.catalog(DEV_MODE)
+    with cfg_lock:
+        if cfg["tiles"] is not None:
+            return
+    _save_tiles(apps.default_tiles(catalog))
+
+
+def _catalog_payload(refresh=False):
+    catalog = apps.catalog(DEV_MODE, refresh=refresh)
+    chosen = {t["id"]: t for t in _tiles()}
+    rows = [{"id": a["id"], "name": a["name"], "kind": "app",
+             "selected": a["id"] in chosen,
+             "second_screen": chosen[a["id"]]["second_screen"] if a["id"] in chosen
+             else apps.wants_second_screen(a)} for a in catalog]
+    links = [dict(t, selected=True) for t in chosen.values() if t.get("kind") == "link"]
+    return {"apps": rows, "links": links}
+
+
+def _settings_payload():
+    with cfg_lock:
+        return {"focus_guard": cfg["focus_guard"], "target_monitor": cfg["target_monitor"],
+                "monitors": [{"name": m["name"], "primary": m["primary"],
+                              "size": [m["rect"][2] - m["rect"][0], m["rect"][3] - m["rect"][1]]}
+                             for m in guard.monitors()]}
+
+
+@socketio.on("connect")
+def handle_connect():
+    socketio.emit("tiles", {"tiles": _tiles()}, to=request.sid)
+    socketio.emit("settings", _settings_payload(), to=request.sid)
+    socketio.emit("mode", {"mode": current_mode}, to=request.sid)
+    if audio.state():
+        socketio.emit("audio", audio.state(), to=request.sid)
+    socketio.emit("media", media.state(), to=request.sid)
+
+
+@socketio.on("get_catalog")
+def handle_get_catalog(data=None):
+    socketio.emit("catalog", _catalog_payload(bool((data or {}).get("refresh"))), to=request.sid)
+
+
+@socketio.on("set_tile")
+def handle_set_tile(data):
+    """Checklist tick/untick for an installed app."""
+    app_id, selected = data.get("id"), bool(data.get("selected"))
+    tiles = [t for t in _tiles() if t["id"] != app_id]
+    if selected:
+        match = next((a for a in apps.catalog(DEV_MODE) if a["id"] == app_id), None)
+        if match is None:
+            return
+        tiles.append(apps.make_tile(match))
+    _save_tiles(tiles)
+
+
+@socketio.on("set_second_screen")
+def handle_set_second_screen(data):
+    tiles = _tiles()
+    for tile in tiles:
+        if tile["id"] == data.get("id"):
+            tile["second_screen"] = bool(data.get("on"))
+    _save_tiles(tiles)
+
+
+@socketio.on("move_tile")
+def handle_move_tile(data):
+    tiles = _tiles()
+    index = next((i for i, t in enumerate(tiles) if t["id"] == data.get("id")), None)
+    if index is None:
+        return
+    target = index + (-1 if data.get("direction") == "up" else 1)
+    if 0 <= target < len(tiles):
+        tiles[index], tiles[target] = tiles[target], tiles[index]
+        _save_tiles(tiles)
+
+
+@socketio.on("add_link")
+def handle_add_link(data):
+    tile = apps.make_link(data.get("name"), data.get("url"))
+    if tile is None:
+        socketio.emit("toast", {"text": "That link doesn't look right (use https://…)"},
+                      to=request.sid)
+        return
+    _save_tiles(_tiles() + [tile])
+    socketio.emit("catalog", _catalog_payload(), to=request.sid)
+
+
+@socketio.on("remove_tile")
+def handle_remove_tile(data):
+    _save_tiles([t for t in _tiles() if t["id"] != data.get("id")])
+    socketio.emit("catalog", _catalog_payload(), to=request.sid)
+
+
+@socketio.on("set_option")
+def handle_set_option(data):
+    key, value = data.get("key"), data.get("value")
+    with cfg_lock:
+        valid = (key == "focus_guard" and value in config.FOCUS_GUARD_MODES) or (
+            key == "target_monitor" and isinstance(value, str) and len(value) < 64)
+        if not valid:
+            return
+        cfg[key] = value
+        config.save(cfg)
+    _emit("settings", _settings_payload())
+
+
+@socketio.on("editing")
+def handle_editing(data):
+    """Settings opened/closed: Docky may only take keyboard focus while open."""
+    on = bool(data.get("on"))
+    if _window is not None:
+        _window.focus = on  # pywebview re-applies no-activate from this flag
+    guard.set_editing(on)
+
+
+# ---- Launching --------------------------------------------------------------
+
+@socketio.on("launch")
+def handle_launch(data):
+    tile = next((t for t in _tiles() if t["id"] == data.get("id")), None)
+    if tile is None:
+        log.warning("launch requested for unknown tile: %s", data.get("id"))
+        return
+    if DEV_MODE:
+        log.info("DEV_MODE: would launch %s (second screen: %s)",
+                 tile["name"], tile["second_screen"])
+        return
+    try:
+        snapshot = guard.before_launch()
+        apps.launch(tile, {a["id"] for a in apps.catalog()})
+        guard.after_launch(snapshot, tile.get("second_screen", True))
+    except Exception as e:  # noqa: BLE001 -- any shell failure: tell the user
+        log.warning("failed to launch %s: %s", tile["name"], e)
+        socketio.emit("toast", {"text": "Couldn't open " + tile["name"]}, to=request.sid)
+
+
+# ---- Sound + music ----------------------------------------------------------
+
+@socketio.on("set_volume")
+def handle_set_volume(data):
+    audio.set_volume(data.get("value"))
+
+
+@socketio.on("toggle_mute")
+def handle_toggle_mute():
+    audio.set_mute()
+
+
+@socketio.on("toggle_mic")
+def handle_toggle_mic():
+    audio.set_mic_mute()
+
+
+@socketio.on("set_app_volume")
+def handle_set_app_volume(data):
+    audio.set_app_volume(data.get("name"), data.get("value"))
+
+
+@socketio.on("toggle_app_mute")
+def handle_toggle_app_mute(data):
+    audio.set_app_mute(data.get("name"))
+
 
 @socketio.on("music_command")
 def handle_music_command(data):
-    action = data.get("action")
-    if DEV_MODE:
-        log.info("DEV_MODE: would send media action %s", action)
-        return
-    if action in VK:
-        _key(VK[action])
-    elif action in FOCUS_ONLY:
-        _combo(*FOCUS_ONLY[action])
+    media.command(data.get("action"))
 
-@socketio.on("launch_app")
-def handle_launch_app(data):
-    import subprocess
-    app_id = data.get("app")
-    target = APP_LAUNCHERS.get(app_id)
-    if not target:
-        log.warning("launch requested for unknown app: %s", app_id)
-        return
-    if DEV_MODE:
-        log.info("DEV_MODE: would launch %s -> %s", app_id, target)
-        return
-    try:
-        if target.startswith(("http://", "https://", "steam://")):
-            os.startfile(target)  # Windows-only: opens URLs/protocols via default handler
-        else:
-            subprocess.Popen(target, shell=True)
-    except Exception as e:  # noqa: BLE001 -- user-editable paths, any failure mode possible
-        log.warning("failed to launch %s: %s", app_id, e)
+
+@socketio.on("game_action")
+def handle_game_action(data):
+    keys = GAME_ACTIONS.get(data.get("action"))
+    if keys:
+        _press(*keys)
+
 
 # ---- Background: game detection --------------------------------------------
 
 def watch_processes():
     global current_mode
     while True:
-        running = {p.name() for p in psutil.process_iter(["name"])}
+        running = {p.info["name"] for p in psutil.process_iter(["name"])}
         new_mode = "normal"
         for proc_name, label in GAME_PROCESSES.items():
             if proc_name in running:
@@ -158,12 +344,8 @@ def watch_processes():
 # process via pythonnet. It's bundled inside the installer, not something
 # the user installs or runs on its own.
 #
-# This DOES still trigger a Windows UAC prompt on launch -- any app reading
-# per-core sensors needs elevation, no matter whose code does it. That's a
-# one-click permission prompt, not an install.
-#
-# One-time DEV step (not for end users): grab LibreHardwareMonitorLib.dll
-# from NuGet and drop it in native/ before building -- see native/GET_DLL.md.
+# This is why Docky runs elevated -- any app reading per-core sensors needs
+# it, no matter whose code does it.
 
 _hw_computer = None
 
@@ -174,8 +356,8 @@ def _init_hardware():
     try:
         import clr
         # Installed alongside the exe (see installer.iss), not inside the
-        # onefile bundle -- so this looks next to the actual .exe, not _MEIPASS.
-        exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) \
+        # PyInstaller bundle -- so this looks next to the actual .exe.
+        exe_dir = os.path.dirname(sys.executable) if FROZEN \
             else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         clr.AddReference(os.path.join(exe_dir, "native", "LibreHardwareMonitorLib"))
         from LibreHardwareMonitor.Hardware import Computer
@@ -222,18 +404,25 @@ def watch_hardware():
                 log.warning("hardware read failed: %s", e)
         time.sleep(2)
 
-# ---- Static frontend --------------------------------------------------------
-
-def resource_path(filename):
-    """Works both in dev and inside a PyInstaller --onefile exe."""
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base, filename)
+# ---- HTTP -------------------------------------------------------------------
 
 @app.route("/")
 def index():
-    return send_from_directory(os.path.dirname(resource_path("dashboard.html")), "dashboard.html")
+    return send_from_directory(resource_path(), "dashboard.html")
 
-# ---- Entry point: runs the server, then opens a native app window ----------
+
+@app.route("/icon")
+def icon():
+    app_id = request.args.get("id", "")
+    if DEV_MODE or not any(a["id"] == app_id for a in apps.catalog(DEV_MODE)):
+        abort(404)  # dev container has no icons; the UI shows letter tiles
+    png = apps.icon_png(app_id)
+    if png is None:
+        abort(404)
+    return Response(png, mimetype="image/png", headers={"Cache-Control": "max-age=86400"})
+
+
+# ---- Entry point ------------------------------------------------------------
 
 def _run_server():
     # DEV_MODE (Docker): bind 0.0.0.0 so the container's port mapping can
@@ -241,10 +430,129 @@ def _run_server():
     # Production (Windows): bind 127.0.0.1 -- only the local pywebview
     # window needs to reach it, no reason to expose it further.
     host = "0.0.0.0" if DEV_MODE else "127.0.0.1"
-    socketio.run(app, host=host, port=5000, allow_unsafe_werkzeug=True)
+    socketio.run(app, host=host, port=PORT, allow_unsafe_werkzeug=True)
 
-if __name__ == "__main__":
+
+def _remember_window():
+    """Save Docky's position when it changes, so it reopens where you left it."""
+    while True:
+        time.sleep(5)
+        rect = guard.dock_rect()
+        with cfg_lock:
+            if rect and rect != cfg.get("window"):
+                cfg["window"] = rect
+                config.save(cfg)
+
+
+def _on_window_shown():
+    try:
+        guard.attach(_window.native.Handle.ToInt64())
+        guard.place_dock(cfg.get("window"))
+        threading.Thread(target=_remember_window, daemon=True).start()
+    except Exception as e:  # noqa: BLE001 -- cosmetic features; never block startup
+        log.warning("window setup failed: %s", e)
+
+
+def _already_running():
+    import socket
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        return probe.connect_ex(("127.0.0.1", PORT)) == 0
+
+
+def selftest(report_path):
+    """
+    `docky.exe --selftest out.json`: exercise every Windows integration once
+    and write what happened. CI runs this against the packaged exe so a
+    missing bundled module or broken API binding fails the build, not the user.
+    """
+    import json
+
+    results = {}
+
+    def check(name, fn):
+        try:
+            results[name] = {"ok": True, "detail": fn()}
+        except Exception as e:  # noqa: BLE001 -- the point is to report it
+            results[name] = {"ok": False, "detail": repr(e)}
+
+    def check_audio():
+        import pycaw.api.audioclient
+        import pycaw.api.audiopolicy
+        import pycaw.api.endpointvolume  # noqa: F401 -- must be in the bundle
+        audio.start()
+        deadline = time.time() + 10
+        while audio.state() is None and time.time() < deadline:
+            time.sleep(0.1)
+        if audio.state() is None:
+            raise RuntimeError("audio worker never reported a state")
+        return audio.state()  # available=False is fine: CI machines have no sound card
+
+    def check_media():
+        import asyncio
+
+        import winrt.windows.foundation
+        import winrt.windows.foundation.collections
+        import winrt.windows.storage.streams  # noqa: F401 -- must be in the bundle
+        from winrt.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager as Manager,
+        )
+
+        async def probe():
+            manager = await Manager.request_async()
+            return {"sessions": len(manager.get_sessions())}
+
+        return asyncio.run(asyncio.wait_for(probe(), 20))
+
+    def check_apps():
+        found = apps.catalog()
+        if not found:
+            raise RuntimeError("no installed apps found")
+        icons = sum(1 for a in found[:15] if apps.icon_png(a["id"]))
+        if not icons:
+            raise RuntimeError("no icon could be extracted")
+        return {"apps": len(found), "icons_of_first_15": icons}
+
+    def check_focus():
+        from winfocus import _Win
+        win = _Win()
+        return {"monitors": win.monitors(), "windows": len(win.app_windows()),
+                "foreground": win.foreground()}
+
+    def check_window_stack():
+        import clr  # noqa: F401 -- pythonnet, for pywebview + sensors
+        import webview  # noqa: F401
+        return "imported"
+
+    for name, fn in (("audio", check_audio), ("media", check_media), ("apps", check_apps),
+                     ("focus", check_focus), ("window_stack", check_window_stack)):
+        check(name, fn)
+    with open(report_path, "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2, default=str)
+    return 0 if all(r["ok"] for r in results.values()) else 1
+
+
+def main(argv):
+    global _window
+    if "--selftest" in argv:
+        return selftest(argv[argv.index("--selftest") + 1])
+    if "--register-autostart" in argv:
+        ok, message = autostart.register(sys.executable)
+        log.info("autostart register: %s %s", ok, message)
+        return 0 if ok else 1
+    if "--unregister-autostart" in argv:
+        ok, message = autostart.unregister()
+        log.info("autostart unregister: %s %s", ok, message)
+        return 0 if ok else 1
+
+    if not DEV_MODE and _already_running():
+        log.info("Docky is already running; exiting")
+        return 0
+
     _init_hardware()
+    audio.start()
+    media.start()
+    threading.Thread(target=_ensure_first_run_tiles, daemon=True).start()
     threading.Thread(target=watch_processes, daemon=True).start()
     threading.Thread(target=watch_hardware, daemon=True).start()
     threading.Thread(target=_run_server, daemon=True).start()
@@ -254,9 +562,16 @@ if __name__ == "__main__":
         # so you can hit http://localhost:5000 from the host browser.
         while True:
             time.sleep(3600)
-    else:
-        import webview
-        time.sleep(0.5)  # give Flask a moment to bind before loading it
-        webview.create_window("Aaron's Dashboard", "http://127.0.0.1:5000",
-                               width=480, height=800, resizable=True)
-        webview.start()
+    import webview
+    time.sleep(0.5)  # give Flask a moment to bind before loading it
+    # focus=False: a "no-activate" window, so touching Docky never pulls
+    # keyboard focus away from the game on the other screen.
+    _window = webview.create_window("Docky", f"http://127.0.0.1:{PORT}",
+                                    width=480, height=800, resizable=True, focus=False)
+    _window.events.shown += _on_window_shown
+    webview.start()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

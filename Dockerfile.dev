@@ -1,7 +1,7 @@
 # DEV ONLY. Lets you iterate on app/server.py + app/dashboard.html on
 # Fedora without installing Python or any pip package locally. Does NOT
 # send real keystrokes or read real hardware — see server.py's DEV_MODE flag.
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 WORKDIR /app
 COPY requirements-dev.txt .
