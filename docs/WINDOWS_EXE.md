@@ -29,7 +29,7 @@ Upgrading: just run the newer `DockySetup.exe` over the old one. An old
 ## What the installer does
 | | |
 |---|---|
-| Toolchain | Inno Setup 7, modern wizard, follows Windows light/dark mode |
+| Toolchain | Inno Setup (6.6+/7), modern wizard, follows Windows light/dark mode |
 | Install location | `C:\Program Files\Docky` (64-bit) |
 | App layout | PyInstaller one-folder build: `docky.exe` + `_internal\` (starts faster than the old single-file exe, which unpacked itself on every launch) |
 | Start with Windows | Task Scheduler logon task "Docky", run with highest privileges — **no UAC prompt at login** |

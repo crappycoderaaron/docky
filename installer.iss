@@ -1,4 +1,4 @@
-; Docky installer -- Inno Setup 7 (also compiles on 6.6+).
+; Docky installer -- Inno Setup 6.6 or newer (incl. 7).
 ; Built by .github/workflows/build-windows-exe.yml; see docs/WINDOWS_EXE.md.
 
 #ifndef AppVersion

@@ -63,7 +63,7 @@ jobs:
           Remove-Item -Recurse -Force dist\docky\native
           exit $p.ExitCode
 
-      # GitHub's Windows Server 2025 image no longer ships Inno Setup.
+      # Use the runner's Inno Setup if present; install it if a future image drops it.
       - name: Install Inno Setup
         shell: pwsh
         run: |
@@ -90,6 +90,16 @@ jobs:
         with:
           name: selftest-reports
           path: selftest-*.json
+
+      - name: Self-test summary
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem selftest-*.json -ErrorAction SilentlyContinue) {
+            $text = Get-Content $f -Raw
+            "### $($f.Name)`n``````json`n$text`n``````" >> $env:GITHUB_STEP_SUMMARY
+            Write-Host "== $($f.Name)"; Write-Host $text
+          }
 
   # Push a tag like v2.0.0 and the installer is attached to a GitHub Release.
   release:
