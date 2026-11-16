@@ -40,7 +40,7 @@ def test_page_and_static_are_served_but_source_is_not():
 def test_connect_sends_current_state():
     client = server.socketio.test_client(server.app)
     names = {e["name"] for e in client.get_received()}
-    assert {"tiles", "settings", "mode", "media"} <= names
+    assert {"tiles", "settings", "mode", "media", "return_target"} <= names
 
 
 def test_volume_slider_sets_and_reports_volume(client):
@@ -57,24 +57,49 @@ def test_checklist_selects_orders_and_removes_apps(client):
     client.emit("get_catalog", {})
     catalog = _last(client, "catalog")
     assert len(catalog["apps"]) >= 5 and not any(a["selected"] for a in catalog["apps"])
+    categories = {a["name"]: a["category"] for a in catalog["apps"]}
+    assert categories["VALORANT"] == "game" and categories["Discord"] == "chat"
+    assert categories["Spotify"] == "music" and categories["Notepad"] == "other"
 
     client.emit("set_tile", {"id": "dev.discord", "selected": True})
     client.emit("set_tile", {"id": "dev.valorant", "selected": True})
     client.emit("set_tile", {"id": "not.installed", "selected": True})
     tiles = _last(client, "tiles")["tiles"]
     assert [t["id"] for t in tiles] == ["dev.discord", "dev.valorant"]
+    assert [t["category"] for t in tiles] == ["chat", "game"]
     assert tiles[0]["second_screen"] is True and tiles[1]["second_screen"] is False
 
+    # ▲▼ reorder within a section: Call of Duty moves above VALORANT, and the
+    # chat tile sitting between them in the saved order is left alone.
+    client.emit("set_tile", {"id": "dev.cod", "selected": True})
     client.emit("set_second_screen", {"id": "dev.valorant", "on": True})
-    client.emit("move_tile", {"id": "dev.valorant", "direction": "up"})
+    client.emit("move_tile", {"id": "dev.cod", "direction": "up"})
+    client.emit("move_tile", {"id": "dev.cod", "direction": "up"})   # already first: no-op
     tiles = _last(client, "tiles")["tiles"]
-    assert [t["id"] for t in tiles] == ["dev.valorant", "dev.discord"]
-    assert tiles[0]["second_screen"] is True
+    assert [t["id"] for t in tiles] == ["dev.discord", "dev.cod", "dev.valorant"]
+    assert tiles[2]["second_screen"] is True
 
     client.emit("set_tile", {"id": "dev.valorant", "selected": False})
+    client.emit("set_tile", {"id": "dev.cod", "selected": False})
     assert [t["id"] for t in _last(client, "tiles")["tiles"]] == ["dev.discord"]
     # and it survives a restart
     assert [t["id"] for t in server.config.load()["tiles"]] == ["dev.discord"]
+
+
+def test_tiles_saved_by_an_older_version_get_a_category(client):
+    server._save_tiles([{"id": "dev.spotify", "name": "Spotify", "kind": "app",
+                         "second_screen": True}])
+    fresh = server.socketio.test_client(server.app)
+    tiles = next(e for e in fresh.get_received() if e["name"] == "tiles")["args"][0]["tiles"]
+    assert tiles[0]["category"] == "music"
+
+
+def test_back_to_game_button(client):
+    fresh = server.socketio.test_client(server.app)
+    target = next(e for e in fresh.get_received() if e["name"] == "return_target")
+    assert target["args"][0]["name"]            # dev mode pretends a game is running
+    fresh.emit("back_to_game")                  # must not raise or toast in dev mode
+    assert not [e for e in fresh.get_received() if e["name"] == "toast"]
 
 
 def test_links_are_validated(client):

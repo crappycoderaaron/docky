@@ -66,6 +66,7 @@ GAME_PROCESSES = {
     "GRB_vulkan.exe": "GHOST RECON BREAKPOINT",
     "r5apex.exe": "APEX LEGENDS",
     "r5apex_dx12.exe": "APEX LEGENDS",
+    "cod.exe": "CALL OF DUTY",
 }
 
 current_mode = "normal"
@@ -125,7 +126,8 @@ def _app_name(app_id):
 
 audio = AudioController(_emit, dev_mode=DEV_MODE)
 media = MediaController(_emit, _media_key, dev_mode=DEV_MODE, name_for=_app_name)
-guard = FocusGuard(lambda: dict(cfg), GAME_PROCESSES, dev_mode=DEV_MODE)
+guard = FocusGuard(lambda: dict(cfg), GAME_PROCESSES, dev_mode=DEV_MODE,
+                   on_target=lambda name: _emit("return_target", {"name": name}))
 _window = None  # the pywebview window, once created
 
 
@@ -133,7 +135,15 @@ _window = None  # the pywebview window, once created
 
 def _tiles():
     with cfg_lock:
-        return list(cfg["tiles"] or [])
+        # Tiles saved by an older version carry no category: fill it in.
+        return [dict(t, category=apps.category_of(t)) for t in cfg["tiles"] or []]
+
+
+def _return_target_name():
+    """Label for the Back-to-game button; None when there is nothing to return to."""
+    if DEV_MODE:  # no real windows in the dev container: pretend a game runs
+        return "VALORANT (dev mode)"
+    return guard.return_target_name()
 
 
 def _save_tiles(tiles):
@@ -156,7 +166,7 @@ def _catalog_payload(refresh=False):
     catalog = apps.catalog(DEV_MODE, refresh=refresh)
     chosen = {t["id"]: t for t in _tiles()}
     rows = [{"id": a["id"], "name": a["name"], "kind": "app",
-             "selected": a["id"] in chosen,
+             "category": apps.category_of(a), "selected": a["id"] in chosen,
              "second_screen": chosen[a["id"]]["second_screen"] if a["id"] in chosen
              else apps.wants_second_screen(a)} for a in catalog]
     links = [dict(t, selected=True) for t in chosen.values() if t.get("kind") == "link"]
@@ -176,6 +186,7 @@ def handle_connect():
     socketio.emit("tiles", {"tiles": _tiles()}, to=request.sid)
     socketio.emit("settings", _settings_payload(), to=request.sid)
     socketio.emit("mode", {"mode": current_mode}, to=request.sid)
+    socketio.emit("return_target", {"name": _return_target_name()}, to=request.sid)
     if audio.state():
         socketio.emit("audio", audio.state(), to=request.sid)
     socketio.emit("media", media.state(), to=request.sid)
@@ -214,8 +225,8 @@ def handle_move_tile(data):
     index = next((i for i, t in enumerate(tiles) if t["id"] == data.get("id")), None)
     if index is None:
         return
-    target = index + (-1 if data.get("direction") == "up" else 1)
-    if 0 <= target < len(tiles):
+    target = apps.neighbour_index(tiles, index, data.get("direction"))
+    if target is not None:
         tiles[index], tiles[target] = tiles[target], tiles[index]
         _save_tiles(tiles)
 
@@ -310,6 +321,15 @@ def handle_toggle_app_mute(data):
 @socketio.on("music_command")
 def handle_music_command(data):
     media.command(data.get("action"))
+
+
+@socketio.on("back_to_game")
+def handle_back_to_game():
+    if DEV_MODE:
+        log.info("DEV_MODE: would return focus to %s", _return_target_name())
+        return
+    if not guard.back_to_game():
+        socketio.emit("toast", {"text": "Nothing to go back to"}, to=request.sid)
 
 
 @socketio.on("game_action")
@@ -516,8 +536,16 @@ def selftest(report_path):
     def check_focus():
         from winfocus import _Win
         win = _Win()
+        probe = FocusGuard(dict, GAME_PROCESSES)
+        probe._last_other = win.foreground()
+        probe._refresh_target()  # the Back-to-game lookup, against real windows
+        found = apps.catalog()
         return {"monitors": win.monitors(), "windows": len(win.app_windows()),
-                "foreground": win.foreground()}
+                "foreground": win.foreground(),
+                "foreground_title": win.title(win.foreground()),
+                "return_target": probe.return_target_name(),
+                "categories": {c: sum(1 for a in found if a["category"] == c)
+                               for c in apps.CATEGORIES}}
 
     def check_window_stack():
         import clr  # noqa: F401 -- pythonnet, for pywebview + sensors

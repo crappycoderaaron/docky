@@ -102,6 +102,15 @@ def should_protect(mode, is_fullscreen, is_game):
     return False
 
 
+def pick_return_target(game, last_fullscreen, last_other):
+    """
+    What "Back to game" returns to. Each argument is (window, label) or None,
+    already checked to still exist: a running known game wins, then the last
+    fullscreen window that had focus, then whatever had focus last.
+    """
+    return game or last_fullscreen or last_other
+
+
 def initial_dock_rect(monitors, saved, width=480, height=800):
     """Where Docky's own window opens: last position, else a secondary screen."""
     if saved and len(saved) == 4:
@@ -150,6 +159,7 @@ class _Win:
             "ShowWindow": (wintypes.BOOL, [hwnd, ctypes.c_int]),
             "GetWindowRect": (wintypes.BOOL, [hwnd, rect_p]),
             "GetWindowTextLengthW": (ctypes.c_int, [hwnd]),
+            "GetWindowTextW": (ctypes.c_int, [hwnd, wintypes.LPWSTR, ctypes.c_int]),
             "GetClassNameW": (ctypes.c_int, [hwnd, wintypes.LPWSTR, ctypes.c_int]),
             "GetWindow": (hwnd, [hwnd, wintypes.UINT]),
             "GetWindowLongW": (wintypes.LONG, [hwnd, ctypes.c_int]),
@@ -212,6 +222,11 @@ class _Win:
     def class_name(self, hwnd):
         buf = self.ctypes.create_unicode_buffer(128)
         self.u.GetClassNameW(hwnd, buf, 128)
+        return buf.value
+
+    def title(self, hwnd):
+        buf = self.ctypes.create_unicode_buffer(256)
+        self.u.GetWindowTextW(hwnd, buf, 256)
         return buf.value
 
     def foreground(self):
@@ -286,9 +301,12 @@ class FocusGuard:
     In DEV_MODE (or off Windows) every method is a harmless no-op.
     """
 
-    def __init__(self, get_config, game_processes, dev_mode=False):
+    def __init__(self, get_config, game_processes, dev_mode=False, on_target=None):
         self._get_config = get_config
-        self._games = {name.lower() for name in game_processes}
+        self._games = {name.lower(): label for name, label in game_processes.items()}
+        self._on_target = on_target or (lambda name: None)
+        self._target = (0, None)     # (window, label) "Back to game" goes to
+        self._last_fullscreen = 0    # last fullscreen window that had focus
         self._win = None if dev_mode else self._make_win()
         self._hwnd = 0
         self._editing = False        # settings open: Docky may take focus
@@ -350,15 +368,20 @@ class FocusGuard:
     # ---- watchdog: Docky must not hold focus --------------------------------
 
     def _watchdog(self):
-        win, had_focus = self._win, False
+        win, had_focus, tick = self._win, False, 0
         while True:
             time.sleep(0.15)
+            tick += 1
             try:
+                if tick % 7 == 0:  # about once a second
+                    self._refresh_target()
                 fg = win.foreground()
                 if fg != self._hwnd:
                     had_focus = False
                     if fg and win.class_name(fg) not in _SHELL_CLASSES:
                         self._last_other = fg
+                        if win.is_fullscreen(fg):
+                            self._last_fullscreen = fg
                 elif not self._editing and not had_focus:
                     had_focus = True  # act once per activation, never fight
                     if self._last_other:
@@ -366,14 +389,51 @@ class FocusGuard:
             except Exception as e:  # noqa: BLE001 -- windows vanish under us
                 log.debug("focus watchdog: %s", e)
 
-    # ---- per-launch watcher --------------------------------------------------
+    # ---- "Back to game" -----------------------------------------------------
 
-    def _is_game(self, hwnd):
+    def _game_label(self, hwnd):
+        """Label of the known game owning hwnd, else None."""
         try:
             import psutil
-            return psutil.Process(self._win.pid(hwnd)).name().lower() in self._games
+            return self._games.get(psutil.Process(self._win.pid(hwnd)).name().lower())
         except Exception:  # noqa: BLE001 -- process gone or access denied
+            return None
+
+    def _is_game(self, hwnd):
+        return self._game_label(hwnd) is not None
+
+    def _candidate(self, hwnd):
+        """(hwnd, label) if hwnd is still a window worth returning to."""
+        win = self._win
+        if not hwnd or hwnd == self._hwnd or not win.u.IsWindow(hwnd):
+            return None
+        return hwnd, (win.title(hwnd).strip() or "previous app")[:28]
+
+    def _refresh_target(self):
+        win = self._win
+        game = None
+        for hwnd in win.app_windows():
+            label = self._game_label(hwnd)
+            if label and hwnd != self._hwnd:
+                game = (hwnd, label)
+                break
+        target = pick_return_target(game, self._candidate(self._last_fullscreen),
+                                    self._candidate(self._last_other)) or (0, None)
+        if target[1] != self._target[1]:
+            self._on_target(target[1])
+        self._target = target
+
+    def return_target_name(self):
+        return self._target[1]
+
+    def back_to_game(self):
+        """Hand keyboard focus to the game (restoring it if minimised)."""
+        if not self._win:
             return False
+        self._refresh_target()
+        return bool(self._target[0]) and self._win.focus(self._target[0])
+
+    # ---- per-launch watcher --------------------------------------------------
 
     def before_launch(self):
         """Snapshot taken just before starting an app. Pass to after_launch."""

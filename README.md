@@ -7,8 +7,15 @@ pulls you out of the game on the main screen.
 ## What it does
 - **App tiles, found automatically.** Docky reads the same list the Start
   menu uses, so every installed program (desktop, Store, Steam shortcuts)
-  is available with its real icon. Tap ⚙ and tick the ones you want; add web
-  links there too.
+  is available with its real icon, sorted into Games, Chat, Music, Browsers
+  and Other. On first run it shows your installed games, chat and music apps
+  and one browser.
+- **Choose apps.** The collapsed "Choose apps" section at the bottom of the
+  home screen expands into a searchable tick-list of everything installed.
+  Web links are added under ⚙.
+- **Back to game.** One big button, always at the top, hands keyboard and
+  mouse back to the running game (or whatever fullscreen app you were in)
+  after you have used Discord or a browser on Docky's screen.
 - **Doesn't steal focus.** Docky's window never takes keyboard focus when
   touched. When you open something from it while a fullscreen game has
   focus, focus goes straight back to the game.

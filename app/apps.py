@@ -35,32 +35,47 @@ _NOISE = re.compile(
     re.IGNORECASE,
 )
 
-# Names pre-ticked on first run, in tile order. Only ones actually installed
-# are used; everything else stays available in the checklist.
-_FIRST_RUN = ("steam", "discord", "valorant", "ubisoft connect", "apple music",
-              "spotify", "google chrome", "microsoft edge", "firefox")
+# Section order on the home screen and in the checklist.
+CATEGORIES = ("game", "chat", "music", "browser", "other")
 
-# Things that should open where they want to (usually the primary screen):
-# games and game launchers. Just the default for the per-app
-# "open on Docky's screen" switch -- it can be flipped in the checklist.
-_GAME_HINT = re.compile(
-    r"steam://|com\.epicgames\.launcher://|valorant|riot|league of legends|"
-    r"ghost recon|apex legends|counter-strike|fortnite|\bsteam\b|epic games|"
-    r"ubisoft|battle\.net|ea app|xbox|rockstar|gog galaxy",
-    re.IGNORECASE,
+# Checked in this order; first match wins. Name + AppID are both searched, so
+# "steam://rungameid/..." shortcuts count as games whatever they are called.
+_CATEGORY_HINTS = (
+    ("chat", re.compile(
+        r"discord|teamspeak|\bslack\b|telegram|whatsapp|microsoft teams|skype|"
+        r"\bsignal\b|guilded|mumble", re.IGNORECASE)),
+    ("music", re.compile(
+        r"apple music|applemusic|spotify|youtube music|itunes|\btidal\b|deezer|"
+        r"amazon music|foobar|winamp|musicbee|soundcloud", re.IGNORECASE)),
+    ("browser", re.compile(
+        r"google chrome|^chrome$|microsoft edge|firefox|\bbrave\b|\bopera\b|vivaldi",
+        re.IGNORECASE)),
+    # Games and game launchers.
+    ("game", re.compile(
+        r"steam://|com\.epicgames\.launcher://|valorant|riot client|league of legends|"
+        r"ghost recon|apex legends|counter-strike|fortnite|\bsteam\b|epic games|"
+        r"ubisoft|battle\.net|\bea app\b|\bxbox\b|rockstar|gog galaxy|call of duty|"
+        r"modern warfare|warzone|overwatch|minecraft|rocket league|\bpubg\b|dota 2|"
+        r"elden ring|cyberpunk|grand theft auto|rainbow six|battlefield|destiny 2|"
+        r"\bhalo\b|forza|ea sports|genshin|roblox|marvel rivals|helldivers",
+        re.IGNORECASE)),
 )
 
+FIRST_RUN_GAMES = 12  # cap, so a huge Steam library doesn't flood the dock
+
 _DEV_CATALOG = [
-    {"id": "dev.steam", "name": "Steam"},
-    {"id": "dev.discord", "name": "Discord"},
-    {"id": "dev.valorant", "name": "VALORANT"},
-    {"id": "dev.breakpoint", "name": "Tom Clancy's Ghost Recon Breakpoint"},
-    {"id": "dev.chrome", "name": "Google Chrome"},
-    {"id": "dev.applemusic", "name": "Apple Music"},
-    {"id": "dev.spotify", "name": "Spotify"},
-    {"id": "dev.obs", "name": "OBS Studio"},
-    {"id": "dev.notepad", "name": "Notepad"},
-    {"id": "dev.calc", "name": "Calculator"},
+    {"id": "dev.steam", "name": "Steam", "category": "game"},
+    {"id": "dev.valorant", "name": "VALORANT", "category": "game"},
+    {"id": "dev.cod", "name": "Call of Duty", "category": "game"},
+    {"id": "dev.breakpoint", "name": "Tom Clancy's Ghost Recon Breakpoint", "category": "game"},
+    {"id": "dev.discord", "name": "Discord", "category": "chat"},
+    {"id": "dev.applemusic", "name": "Apple Music", "category": "music"},
+    {"id": "dev.spotify", "name": "Spotify", "category": "music"},
+    {"id": "dev.chrome", "name": "Google Chrome", "category": "browser"},
+    {"id": "dev.edge", "name": "Microsoft Edge", "category": "browser"},
+    {"id": "dev.obs", "name": "OBS Studio", "category": "other"},
+    {"id": "dev.notepad", "name": "Notepad", "category": "other"},
+    {"id": "dev.calc", "name": "Calculator", "category": "other"},
 ]
 
 _catalog = None
@@ -84,7 +99,7 @@ def parse_start_apps(text):
         if not name or not app_id or app_id in seen or _NOISE.search(name):
             continue
         seen.add(app_id)
-        apps.append({"id": app_id, "name": name})
+        apps.append({"id": app_id, "name": name, "category": classify(name, app_id)})
     apps.sort(key=lambda a: a["name"].lower())
     return apps
 
@@ -122,25 +137,59 @@ def catalog(dev_mode=False, refresh=False):
 
 # ---- Tiles ------------------------------------------------------------------
 
+def classify(name, app_id=""):
+    """game / chat / music / browser / other, from the app's name and id."""
+    text = f"{name} {app_id}"
+    for category, pattern in _CATEGORY_HINTS:
+        if pattern.search(text):
+            return category
+    return "other"
+
+
+def category_of(item):
+    """Category of a catalog entry or saved tile (older tiles carry none)."""
+    if item.get("kind") == "link":
+        return "link"
+    return item.get("category") or classify(item.get("name", ""), item.get("id", ""))
+
+
 def wants_second_screen(app):
-    """Default for the per-tile 'open on Docky's screen' switch."""
-    return not _GAME_HINT.search(app["name"] + " " + app["id"])
+    """
+    Default for the per-tile 'open on Docky's screen' switch: games and
+    launchers open where they want to (usually the main screen).
+    """
+    return category_of(app) != "game"
 
 
 def make_tile(app):
     return {"id": app["id"], "name": app["name"], "kind": "app",
-            "second_screen": wants_second_screen(app)}
+            "category": category_of(app), "second_screen": wants_second_screen(app)}
 
 
 def default_tiles(apps):
+    """First run: installed games, chat and music apps, and one browser."""
+    limits = {"game": FIRST_RUN_GAMES, "browser": 1}
     tiles = []
-    for wanted in _FIRST_RUN:
-        for app in apps:
-            if app["name"].lower() == wanted or app["name"].lower().startswith(wanted + " "):
-                if all(t["id"] != app["id"] for t in tiles):
-                    tiles.append(make_tile(app))
-                break
+    for category in ("game", "chat", "music", "browser"):
+        matches = [a for a in apps if category_of(a) == category]
+        tiles += [make_tile(a) for a in matches[:limits.get(category, len(matches))]]
     return tiles
+
+
+def neighbour_index(tiles, index, direction):
+    """
+    Index of the tile to swap with when moving tiles[index] up/down. Tiles are
+    shown grouped, so the neighbour is the nearest one in the same category.
+    None if it is already first/last of its group.
+    """
+    step = -1 if direction == "up" else 1
+    wanted = category_of(tiles[index])
+    i = index + step
+    while 0 <= i < len(tiles):
+        if category_of(tiles[i]) == wanted:
+            return i
+        i += step
+    return None
 
 
 def make_link(name, url):
@@ -154,7 +203,7 @@ def make_link(name, url):
     if any(c in url for c in '"<>|^ \t\r\n'):
         return None
     return {"id": "link:" + uuid.uuid4().hex[:12], "name": name or parsed.netloc,
-            "kind": "link", "url": url, "second_screen": True}
+            "kind": "link", "category": "link", "url": url, "second_screen": True}
 
 
 # ---- Launching --------------------------------------------------------------

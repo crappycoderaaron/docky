@@ -57,6 +57,33 @@
   }
   .empty { color: var(--dim); text-align: center; padding: 28px 12px; line-height: 1.5; }
 
+  .section-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1px;
+    color: var(--dim); margin: 12px 2px 6px; }
+  .section-title:first-child { margin-top: 0; }
+
+  /* Back to game: one big target, always in the same place */
+  #backBar { padding: 10px 14px 0; }
+  #backBtn {
+    width: 100%; min-height: 56px; border-radius: 16px; background: var(--accent);
+    font-size: 16px; font-weight: 700; letter-spacing: .3px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 14px;
+  }
+  #backBtn:active { filter: brightness(1.25); }
+  #backBtn:disabled { background: var(--panel); border: 1px solid var(--line); color: var(--dim); font-weight: 600; }
+
+  /* Collapsible app chooser */
+  .chooser-head {
+    width: 100%; margin-top: 14px; padding: 13px 14px; border-radius: 12px;
+    background: var(--panel); border: 1px dashed #3a3a46; color: var(--dim);
+    display: flex; justify-content: space-between; align-items: center; font-weight: 600;
+  }
+  .chooser-head.open { color: var(--text); border-style: solid; border-color: var(--accent); }
+  #chooser { margin-top: 10px; }
+  /* While choosing, give the list the whole height. */
+  #view-home.choosing #tiles, #view-home.choosing > .player,
+  #view-home.choosing > .vol, #view-home.choosing > .stats-row { display: none; }
+  #view-home.choosing .chooser-head { margin-top: 0; }
+
   .wide-tile { flex-direction: row; min-height: 64px; font-size: 15px; }
   .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 
@@ -144,12 +171,26 @@
 <header>
   <span class="title" id="modeHeader">🎮 DOCKY</span>
   <button class="icon-btn" id="btnHome" onclick="showView('home')" title="Home" hidden>🏠</button>
-  <button class="icon-btn" onclick="showView('settings')" title="Choose apps and settings">⚙</button>
+  <button class="icon-btn" onclick="showView('settings')" title="Web links and settings">⚙</button>
 </header>
+
+<div id="backBar">
+  <button id="backBtn" onclick="socket.emit('back_to_game')" disabled>No game running</button>
+</div>
 
 <!-- HOME -->
 <div class="view active" id="view-home">
-  <div class="scroll"><div class="grid" id="tiles"></div></div>
+  <div class="scroll" id="homeScroll">
+    <div id="tiles"></div>
+    <button class="chooser-head" id="chooserHead" onclick="toggleChooser()">
+      <span>☰ Choose apps</span><span id="chooserArrow">▸</span>
+    </button>
+    <div id="chooser" hidden>
+      <input class="field" id="appSearch" placeholder="Search installed apps…" autocomplete="off" spellcheck="false">
+      <div class="hint" style="margin-top:8px">Tick an app to show it. 🖥 = open it on Docky's screen instead of where it normally opens (leave off for games).</div>
+      <div id="appList"><div class="empty">Looking for installed apps…</div></div>
+    </div>
+  </div>
   <div class="player" onclick="showView('sound')">
     <div class="art" data-art>🎵</div>
     <div class="track"><div class="t1" data-title>Nothing playing</div><div class="t2" data-artist></div></div>
@@ -233,11 +274,6 @@
 <!-- SETTINGS: app checklist, links, behaviour -->
 <div class="view" id="view-settings">
   <div class="scroll" id="settingsScroll">
-    <h2>Apps shown in Docky</h2>
-    <input class="field" id="appSearch" placeholder="Search installed apps…" autocomplete="off" spellcheck="false">
-    <div class="hint" style="margin-top:8px">Tick an app to show it. 🖥 = open it on Docky's screen instead of where it normally opens (leave off for games).</div>
-    <div class="list" id="appList"><div class="empty">Looking for installed apps…</div></div>
-
     <h2>Web links</h2>
     <div class="list" id="linkList" style="margin-top:0"></div>
     <div class="two" style="margin-top:8px">
@@ -276,19 +312,52 @@
   function showView(name) {
     if (name === 'home' && gameMode !== 'normal' && currentView !== 'game' && currentView !== 'home') name = 'game';
     const wasSettings = currentView === 'settings';
+    if (name !== 'home') setChooser(false);
     currentView = name;
     each('.view', v => v.classList.toggle('active', v.id === 'view-' + name));
     $('#btnHome').hidden = name === 'home' || name === 'game';
-    // Docky only takes keyboard focus while settings are open (to type in
-    // the search/link boxes); the rest of the time taps never steal focus.
+    $('#backBar').hidden = name === 'settings';
     if (name === 'settings') {
-      socket.emit('editing', { on: true });
+      setEditing(true);
       socket.emit('get_catalog', {});
     } else if (wasSettings) {
-      document.activeElement && document.activeElement.blur();
-      socket.emit('editing', { on: false });
+      setEditing(false);
     }
   }
+
+  // Docky only takes keyboard focus while something needs typing (the app
+  // search box, link fields); the rest of the time taps never steal focus.
+  let editing = false;
+  function setEditing(on) {
+    if (on === editing) return;
+    editing = on;
+    if (!on && document.activeElement) document.activeElement.blur();
+    socket.emit('editing', { on });
+  }
+
+  function setChooser(open) {
+    const box = $('#chooser');
+    if (box.hidden === !open) return;
+    box.hidden = !open;
+    $('#chooserHead').classList.toggle('open', open);
+    $('#view-home').classList.toggle('choosing', open);
+    $('#chooserArrow').textContent = open ? '▾' : '▸';
+    setEditing(open);
+    if (open) {
+      socket.emit('get_catalog', {});
+      renderCatalog();
+      $('#homeScroll').scrollTop = 0;
+    } else {
+      $('#appSearch').value = '';
+    }
+  }
+  function toggleChooser() { setChooser($('#chooser').hidden); }
+
+  socket.on('return_target', d => {
+    const btn = $('#backBtn');
+    btn.disabled = !d.name;
+    btn.textContent = d.name ? '🎮 Back to ' + d.name : 'No game running';
+  });
 
   function toast(text) {
     const el = $('#toast');
@@ -329,26 +398,41 @@
   }
 
   // ---- Home tiles ----------------------------------------------------------
+  const SECTIONS = [['game', 'Games'], ['chat', 'Chat'], ['music', 'Music'],
+                    ['browser', 'Browsers'], ['other', 'Other apps'], ['link', 'Web links']];
+  function sectionTitle(text) {
+    const el = document.createElement('div');
+    el.className = 'section-title';
+    el.textContent = text;
+    return el;
+  }
+
   function renderTiles() {
-    const grid = $('#tiles');
-    grid.textContent = '';
+    const box = $('#tiles');
+    box.textContent = '';
     if (!tiles.length) {
       const empty = document.createElement('div');
       empty.className = 'empty';
-      empty.style.gridColumn = '1 / -1';
-      empty.textContent = 'No apps picked yet. Tap ⚙ to choose which installed apps show here.';
-      grid.append(empty);
+      empty.textContent = 'No apps picked yet. Tap "Choose apps" below to pick from everything installed.';
+      box.append(empty);
       return;
     }
-    for (const tile of tiles) {
-      const btn = document.createElement('button');
-      btn.className = 'tile';
-      const label = document.createElement('span');
-      label.className = 'label';
-      label.textContent = tile.name;
-      btn.append(iconFor(tile), label);
-      btn.onclick = () => socket.emit('launch', { id: tile.id });
-      grid.append(btn);
+    for (const [key, title] of SECTIONS) {
+      const group = tiles.filter(t => (t.category || 'other') === key);
+      if (!group.length) continue;
+      const grid = document.createElement('div');
+      grid.className = 'grid';
+      for (const tile of group) {
+        const btn = document.createElement('button');
+        btn.className = 'tile';
+        const label = document.createElement('span');
+        label.className = 'label';
+        label.textContent = tile.name;
+        btn.append(iconFor(tile), label);
+        btn.onclick = () => socket.emit('launch', { id: tile.id });
+        grid.append(btn);
+      }
+      box.append(sectionTitle(title), grid);
     }
   }
   socket.on('tiles', d => { tiles = d.tiles || []; renderTiles(); syncCatalogSelection(); });
@@ -361,7 +445,8 @@
       if (app.selected) app.second_screen = chosen.get(app.id).second_screen;
     }
     catalog.links = tiles.filter(t => t.kind === 'link');
-    if (currentView === 'settings') renderCatalog();
+    if (!$('#chooser').hidden) renderCatalog();
+    renderLinks();
   }
 
   function miniButton(text, title, on, handler, disabled) {
@@ -374,45 +459,70 @@
     return b;
   }
 
+  // Position of each tile within its own section, for the ▲▼ buttons.
+  function groupPositions() {
+    const pos = new Map(), counts = {};
+    for (const t of tiles) {
+      const key = t.category || 'other';
+      counts[key] = (counts[key] || 0) + 1;
+      pos.set(t.id, { key, index: counts[key] - 1 });
+    }
+    for (const p of pos.values()) p.last = p.index === counts[p.key] - 1;
+    return pos;
+  }
+  function tileControls(item, pos) {
+    const p = pos.get(item.id);
+    return [
+      miniButton('🖥', 'Open on Docky\'s screen', item.second_screen,
+        () => socket.emit('set_second_screen', { id: item.id, on: !item.second_screen })),
+      miniButton('▲', 'Move earlier', false, () => socket.emit('move_tile', { id: item.id, direction: 'up' }), !p || p.index === 0),
+      miniButton('▼', 'Move later', false, () => socket.emit('move_tile', { id: item.id, direction: 'down' }), !p || p.last)];
+  }
+
   function renderCatalog() {
     const query = $('#appSearch').value.trim().toLowerCase();
     const order = new Map(tiles.map((t, i) => [t.id, i]));
-    const apps = catalog.apps
-      .filter(a => !query || a.name.toLowerCase().includes(query))
-      .sort((a, b) => (a.selected && b.selected) ? order.get(a.id) - order.get(b.id)
-        : (b.selected - a.selected) || a.name.localeCompare(b.name));
+    const pos = groupPositions();
     const list = $('#appList');
     list.textContent = '';
-    if (!apps.length) {
+    let shown = 0;
+    for (const [key, title] of SECTIONS) {
+      const apps = catalog.apps
+        .filter(a => (a.category || 'other') === key && (!query || a.name.toLowerCase().includes(query)))
+        .sort((a, b) => (a.selected && b.selected) ? order.get(a.id) - order.get(b.id)
+          : (b.selected - a.selected) || a.name.localeCompare(b.name));
+      if (!apps.length) continue;
+      shown += apps.length;
+      const group = document.createElement('div');
+      group.className = 'list';
+      for (const app of apps) {
+        const row = document.createElement('div');
+        row.className = 'row' + (app.selected ? ' selected' : '');
+        const check = document.createElement('div');
+        check.className = 'check';
+        check.textContent = app.selected ? '✓' : '';
+        const name = document.createElement('div');
+        name.className = 'rname';
+        const n1 = document.createElement('div');
+        n1.textContent = app.name;
+        name.append(n1);
+        row.append(check, iconFor(app), name);
+        if (app.selected) row.append(...tileControls(app, pos));
+        row.onclick = () => socket.emit('set_tile', { id: app.id, selected: !app.selected });
+        group.append(row);
+      }
+      list.append(sectionTitle(title), group);
+    }
+    if (!shown) {
       const empty = document.createElement('div');
       empty.className = 'empty';
-      empty.textContent = catalog.apps.length ? 'No installed app matches that.' : 'No installed apps found yet. Try Rescan below.';
+      empty.textContent = catalog.apps.length ? 'No installed app matches that.' : 'No installed apps found yet. Use Rescan under ⚙.';
       list.append(empty);
     }
-    for (const app of apps) {
-      const row = document.createElement('div');
-      row.className = 'row' + (app.selected ? ' selected' : '');
-      const check = document.createElement('div');
-      check.className = 'check';
-      check.textContent = app.selected ? '✓' : '';
-      const name = document.createElement('div');
-      name.className = 'rname';
-      const n1 = document.createElement('div');
-      n1.textContent = app.name;
-      name.append(n1);
-      row.append(check, iconFor(app), name);
-      if (app.selected) {
-        const i = order.get(app.id);
-        row.append(
-          miniButton('🖥', 'Open on Docky\'s screen', app.second_screen,
-            () => socket.emit('set_second_screen', { id: app.id, on: !app.second_screen })),
-          miniButton('▲', 'Move earlier', false, () => socket.emit('move_tile', { id: app.id, direction: 'up' }), i === 0),
-          miniButton('▼', 'Move later', false, () => socket.emit('move_tile', { id: app.id, direction: 'down' }), i === tiles.length - 1));
-      }
-      row.onclick = () => socket.emit('set_tile', { id: app.id, selected: !app.selected });
-      list.append(row);
-    }
+  }
 
+  function renderLinks() {
+    const pos = groupPositions();
     const links = $('#linkList');
     links.textContent = '';
     for (const link of catalog.links) {
@@ -426,17 +536,12 @@
       n2.className = 'sub';
       n2.textContent = link.url;
       name.append(n1, n2);
-      const i = order.get(link.id);
-      row.append(iconFor(link), name,
-        miniButton('🖥', 'Open on Docky\'s screen', link.second_screen,
-          () => socket.emit('set_second_screen', { id: link.id, on: !link.second_screen })),
-        miniButton('▲', 'Move earlier', false, () => socket.emit('move_tile', { id: link.id, direction: 'up' }), i === 0),
-        miniButton('▼', 'Move later', false, () => socket.emit('move_tile', { id: link.id, direction: 'down' }), i === tiles.length - 1),
+      row.append(iconFor(link), name, ...tileControls(link, pos),
         miniButton('✕', 'Remove', false, () => socket.emit('remove_tile', { id: link.id })));
       links.append(row);
     }
   }
-  socket.on('catalog', d => { catalog = d; syncCatalogSelection(); renderCatalog(); });
+  socket.on('catalog', d => { catalog = d; syncCatalogSelection(); });
   $('#appSearch').addEventListener('input', renderCatalog);
 
   function addLink() {

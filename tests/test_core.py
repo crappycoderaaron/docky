@@ -101,7 +101,7 @@ def test_parse_start_apps_filters_and_sorts():
 
 def test_parse_start_apps_single_and_empty():
     assert apps.parse_start_apps('{"Name": "Notepad", "AppID": "np"}') == [
-        {"id": "np", "name": "Notepad"}]
+        {"id": "np", "name": "Notepad", "category": "other"}]
     assert apps.parse_start_apps("") == []
 
 
@@ -111,6 +111,49 @@ def test_default_tiles_only_use_installed_apps():
     by_name = {t["name"]: t for t in tiles}
     assert by_name["Discord"]["second_screen"] is True
     assert by_name["Steam"]["second_screen"] is False   # launchers open where they like
+
+
+def test_classify():
+    cases = {
+        "VALORANT": "game", "Call of Duty": "game", "Steam": "game",
+        "Tom Clancy's Ghost Recon Breakpoint": "game", "Battle.net": "game",
+        "Discord": "chat", "Microsoft Teams": "chat",
+        "Apple Music": "music", "Spotify": "music", "YouTube Music": "music",
+        "Google Chrome": "browser", "Microsoft Edge": "browser", "Firefox": "browser",
+        "Notepad": "other", "OBS Studio": "other", "Xbox Game Bar": "game",
+    }
+    for name, expected in cases.items():
+        assert apps.classify(name) == expected, name
+    # a Steam shortcut is a game whatever it is called
+    assert apps.classify("Hades II", "steam://rungameid/1145350") == "game"
+    # ...and the Store id is enough for Apple Music
+    assert apps.classify("Music", "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App") == "music"
+
+
+def test_category_of_fills_in_old_tiles_and_links():
+    assert apps.category_of({"id": "x", "name": "Discord", "kind": "app"}) == "chat"
+    assert apps.category_of({"id": "x", "name": "Discord", "category": "other"}) == "other"
+    assert apps.category_of({"id": "link:1", "name": "Discord", "kind": "link"}) == "link"
+
+
+def test_first_run_picks_games_chat_music_and_one_browser():
+    catalog = [{"id": f"g{i}", "name": f"Steam game {i}", "category": "game"} for i in range(20)]
+    catalog += [{"id": n, "name": n} for n in
+                ("Discord", "Spotify", "Apple Music", "Firefox", "Google Chrome", "Notepad")]
+    tiles = apps.default_tiles(catalog)
+    kinds = [t["category"] for t in tiles]
+    assert kinds.count("game") == apps.FIRST_RUN_GAMES
+    assert kinds.count("chat") == 1 and kinds.count("music") == 2
+    assert kinds.count("browser") == 1 and "other" not in kinds
+
+
+def test_neighbour_index_moves_within_a_category():
+    tiles = [{"id": "a", "category": "game"}, {"id": "b", "category": "chat"},
+             {"id": "c", "category": "game"}, {"id": "d", "category": "chat"}]
+    assert apps.neighbour_index(tiles, 2, "up") == 0      # skips the chat tile between
+    assert apps.neighbour_index(tiles, 0, "down") == 2
+    assert apps.neighbour_index(tiles, 0, "up") is None   # already first game
+    assert apps.neighbour_index(tiles, 3, "down") is None
 
 
 def test_make_link():
@@ -207,6 +250,14 @@ def test_pick_monitor():
     assert winfocus.pick_monitor([], "docky", None) is None
 
 
+def test_pick_return_target_prefers_game_then_fullscreen_then_last():
+    game, full, last = (1, "VALORANT"), (2, "Some fullscreen app"), (3, "Discord")
+    assert winfocus.pick_return_target(game, full, last) == game
+    assert winfocus.pick_return_target(None, full, last) == full
+    assert winfocus.pick_return_target(None, None, last) == last
+    assert winfocus.pick_return_target(None, None, None) is None
+
+
 def test_initial_dock_rect():
     both = [PRIMARY, SECOND]
     assert winfocus.initial_dock_rect(both, None) == [2560, 0, 480, 800]
@@ -223,6 +274,8 @@ def test_focus_guard_is_inert_in_dev_mode():
     guard.attach(123)
     guard.set_editing(True)
     guard.after_launch(None, True)
+    assert guard.return_target_name() is None
+    assert guard.back_to_game() is False
     assert guard.dock_rect() is None
 
 
